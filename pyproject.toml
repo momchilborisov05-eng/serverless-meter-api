@@ -1,0 +1,85 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "meter-api"
+version = "0.1.0"
+description = "Serverless meter readings API: API Gateway, Lambda and DynamoDB, defined in Terraform."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+# Runtime dependencies are packaged into the Lambda zip by scripts/build_lambda.py.
+# boto3 is not listed: the Lambda Python runtime already provides it.
+dependencies = [
+    "aws-lambda-powertools==3.41.0",
+    "pydantic==2.14.4",
+]
+
+[dependency-groups]
+dev = [
+    "boto3==1.44.22",
+    "boto3-stubs[dynamodb,lambda]==1.44.21",
+    "moto[dynamodb]==5.2.7",
+    "mypy==2.4.1",
+    "pytest==9.2.0",
+    "pytest-cov==7.1.0",
+    "requests==2.34.2",
+    "ruff==0.17.6",
+    "types-requests==2.33.0.20261030",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/meter_api"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F", "I", "B", "UP", "N", "S", "C4", "SIM", "RUF", "PT", "RET", "ARG", "PTH", "DTZ",
+    "TID", "TC", "PL", "PERF", "LOG", "G",
+]
+ignore = [
+    "PLR2004", # magic values are fine in tests and HTTP status codes
+    "PLR0913", # repository methods take explicit keyword arguments
+]
+
+[tool.ruff.lint.per-file-ignores]
+"src/meter_api/handlers/*" = ["ARG001"] # Lambda passes (event, context) even when context is unused
+"tests/**" = ["S101", "S105", "S106", "PLR0915"]
+"scripts/**" = ["S603", "T201"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unreachable = true
+mypy_path = "src"
+files = ["src", "tests", "scripts"]
+plugins = ["pydantic.mypy"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests/unit"]
+addopts = ["--strict-markers", "--strict-config", "-ra"]
+markers = ["e2e: end-to-end tests against a running stack (LocalStack in CI)"]
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+source = ["meter_api"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+fail_under = 95
+exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError"]
