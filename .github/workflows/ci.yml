@@ -165,6 +165,7 @@ jobs:
 
       - name: terraform apply
         working-directory: infra/envs/local
+        timeout-minutes: 10
         run: |
           terraform init -input=false -no-color
           terraform apply -input=false -auto-approve -no-color
@@ -184,7 +185,7 @@ jobs:
         run: pytest tests/e2e -m e2e -v
 
       - name: LocalStack logs
-        if: failure()
+        if: failure() || cancelled()
         run: docker logs --tail 400 localstack
 
       - name: terraform destroy
