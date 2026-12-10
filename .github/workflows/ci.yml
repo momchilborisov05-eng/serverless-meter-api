@@ -1,0 +1,193 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  TERRAFORM_VERSION: "1.17.3"
+  TFLINT_VERSION: "v0.66.0"
+  CHECKOV_VERSION: "3.4.14"
+  # Last LocalStack image that runs without an auth token.
+  LOCALSTACK_IMAGE: "localstack/localstack:4.14.0"
+
+jobs:
+  python:
+    name: Python (ruff, mypy, unit tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e . --group dev
+
+      - name: Ruff lint
+        run: ruff check .
+
+      - name: Ruff format
+        run: ruff format --check .
+
+      - name: Mypy (strict)
+        run: mypy
+
+      - name: Unit tests with coverage
+        run: pytest --cov --cov-report=term-missing
+
+  terraform:
+    name: Terraform (fmt, validate, tflint)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff infra
+
+      - name: terraform validate
+        run: |
+          set -euo pipefail
+          for dir in infra/modules/* infra/envs/*; do
+            echo "::group::validate $dir"
+            terraform -chdir="$dir" init -backend=false -input=false -no-color
+            terraform -chdir="$dir" validate -no-color
+            echo "::endgroup::"
+          done
+
+      - uses: terraform-linters/setup-tflint@v6
+        with:
+          tflint_version: ${{ env.TFLINT_VERSION }}
+
+      - name: tflint
+        working-directory: infra
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          tflint --init --config "$PWD/.tflint.hcl"
+          tflint --recursive --config "$PWD/.tflint.hcl" --format compact
+
+  iac-scan:
+    name: IaC security scan (checkov)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install checkov
+        run: python -m pip install "checkov==${CHECKOV_VERSION}"
+
+      # Fails on any failed check. Accepted risks are skipped inline in the .tf files,
+      # each with a reason (search for "checkov:skip").
+      - name: checkov
+        run: checkov --directory infra --framework terraform --compact --quiet
+
+  e2e:
+    name: LocalStack (terraform apply, e2e tests, destroy)
+    needs: [python, terraform, iac-scan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # LocalStack dummy credentials. No real AWS account is used anywhere in this workflow.
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: eu-central-1
+      AWS_ENDPOINT_URL: http://localhost:4566
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Start LocalStack
+        run: |
+          docker run --detach --name localstack \
+            --publish 127.0.0.1:4566:4566 \
+            --env LAMBDA_RUNTIME_ENVIRONMENT_TIMEOUT=60 \
+            --volume /var/run/docker.sock:/var/run/docker.sock \
+            "$LOCALSTACK_IMAGE"
+
+      - name: Pull the Lambda Python runtime image
+        run: docker pull public.ecr.aws/lambda/python:3.12
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e . --group dev
+
+      - name: Build the Lambda package
+        run: python scripts/build_lambda.py
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Wait for LocalStack
+        run: |
+          for _ in $(seq 1 60); do
+            if curl --silent --fail http://localhost:4566/_localstack/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "LocalStack did not start" >&2
+          exit 1
+
+      - name: terraform apply
+        working-directory: infra/envs/local
+        run: |
+          terraform init -input=false -no-color
+          terraform apply -input=false -auto-approve -no-color
+
+      - name: Export stack outputs
+        working-directory: infra/envs/local
+        run: |
+          api_key="$(terraform output -raw api_key)"
+          echo "::add-mask::${api_key}"
+          {
+            echo "E2E_API_BASE_URL=$(terraform output -raw api_base_url)"
+            echo "E2E_API_KEY=${api_key}"
+            echo "E2E_ROLLUP_FUNCTION=$(terraform output -raw rollup_function_name)"
+          } >> "$GITHUB_ENV"
+
+      - name: End-to-end tests
+        run: pytest tests/e2e -m e2e -v
+
+      - name: LocalStack logs
+        if: failure()
+        run: docker logs --tail 400 localstack
+
+      - name: terraform destroy
+        if: always()
+        working-directory: infra/envs/local
+        run: terraform destroy -input=false -auto-approve -no-color
