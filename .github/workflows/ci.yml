@@ -127,6 +127,7 @@ jobs:
           docker run --detach --name localstack \
             --publish 127.0.0.1:4566:4566 \
             --env LAMBDA_RUNTIME_ENVIRONMENT_TIMEOUT=60 \
+            --env DEBUG=1 \
             --volume /var/run/docker.sock:/var/run/docker.sock \
             "$LOCALSTACK_IMAGE"
 
@@ -186,7 +187,12 @@ jobs:
 
       - name: LocalStack logs
         if: failure() || cancelled()
-        run: docker logs --tail 400 localstack
+        run: |
+          docker logs localstack > localstack.log 2>&1
+          echo "::group::First tracebacks"
+          grep -n -m 3 -A 50 'Traceback' localstack.log || echo "No traceback in the log"
+          echo "::endgroup::"
+          tail -n 300 localstack.log
 
       - name: terraform destroy
         if: always()
