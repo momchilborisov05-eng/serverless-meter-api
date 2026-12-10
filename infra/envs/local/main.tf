@@ -145,6 +145,11 @@ module "rollup_schedule" {
 module "alarms" {
   source = "../../modules/alarms"
 
+  # Untagged on purpose: see the "untagged" provider in providers.tf.
+  providers = {
+    aws = aws.untagged
+  }
+
   name = local.name
 
   function_names = {
