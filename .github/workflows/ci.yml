@@ -122,6 +122,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # DEBUG=1 makes LocalStack log full Python tracebacks. They are printed by the
+      # "LocalStack logs" step below when the job fails.
       - name: Start LocalStack
         run: |
           docker run --detach --name localstack \
