@@ -1,0 +1,3 @@
+# Keep LF endings everywhere so the Lambda zip and terraform fmt give the same result on every OS.
+* text=auto eol=lf
+*.zip binary
